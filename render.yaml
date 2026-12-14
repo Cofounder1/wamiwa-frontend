@@ -8,6 +8,12 @@ services:
       # Set in the Render dashboard to the deployed backend, e.g. https://wamiwa-api.onrender.com
       - key: VITE_API_URL
         sync: false
+      # Sentry > wamiwa frontend project > Client Keys (DSN). Leave unset to turn browser error tracking off.
+      - key: VITE_SENTRY_DSN
+        sync: false
+      # Optional; defaults to "production" for builds
+      - key: VITE_SENTRY_ENVIRONMENT
+        sync: false
     routes:
       # The app handles its own routes, so every path serves index.html
       - type: rewrite

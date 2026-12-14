@@ -5,6 +5,8 @@
  *   the first and throws `ApiError` for the second.
  * - Access tokens last 15 minutes. A 401 triggers one refresh with the stored refresh token, then a retry.
  * - Writes carry an `Idempotency-Key` (API-00) so a retried request never acts twice.
+ * - Every request carries an `X-Request-ID`. The API tags its logs and Sentry reports with it, so a server
+ *   error shows the person a reference (`ApiError.reference`) that support can search for.
  */
 
 export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? 'http://localhost:8001'
@@ -17,8 +19,14 @@ export class ApiError extends Error {
     public hint?: string,
     /** Extra fields from the error body, e.g. `attempts_left` or `fields` for validation errors. */
     public details: Record<string, unknown> = {},
+    /** The API's ID for this request (search `request_id:<id>` in Sentry or the logs). */
+    public requestId?: string,
   ) {
     super(message)
+  }
+  /** The request ID to show a person, only for server-side failures (5xx), which are the ones reported to Sentry. */
+  get reference() {
+    return this.status >= 500 ? this.requestId : undefined
   }
   /** First field-level validation message, if any. */
   get fieldMessage() {
@@ -96,6 +104,8 @@ async function send<T>(method: string, path: string, opts: RequestOptions = {}, 
   if (tokens?.access) headers.authorization = `Bearer ${tokens.access}`
   if (opts.body !== undefined) headers['content-type'] = 'application/json'
   if (method !== 'GET') headers['idempotency-key'] = crypto.randomUUID()
+  const requestId = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+  headers['x-request-id'] = requestId
 
   let res: Response
   try {
@@ -121,9 +131,10 @@ async function send<T>(method: string, path: string, opts: RequestOptions = {}, 
   const isJson = res.headers.get('content-type')?.includes('json')
   const body = isJson ? await res.json() : await res.text()
   if (!res.ok || (isJson && body.success === false)) {
-    const { success: _s, error, code, hint, ...details } = isJson ? body : ({} as Record<string, unknown>)
+    const { success: _s, error, code, hint, request_id, ...details } = isJson ? body : ({} as Record<string, unknown>)
     void _s
-    throw new ApiError(res.status, (code as string) ?? 'error', (error as string) ?? `Request failed (${res.status})`, hint as string | undefined, details)
+    const id = (request_id as string | undefined) ?? res.headers.get('x-request-id') ?? requestId
+    throw new ApiError(res.status, (code as string) ?? 'error', (error as string) ?? `Request failed (${res.status})`, hint as string | undefined, details, id)
   }
   if (!isJson) return body as T
   return (opts.raw ? body : body.data) as T
@@ -151,4 +162,8 @@ export function mediaUrl(ref: string | null | undefined) {
 export const cents = (c: number | null | undefined) => (c ?? 0) / 100
 
 /** The message to show a person for a failed request. */
-export const errMsg = (e: unknown) => (e instanceof ApiError ? e.fieldMessage ?? e.message : 'Something went wrong')
+export const errMsg = (e: unknown) => {
+  if (!(e instanceof ApiError)) return 'Something went wrong'
+  const msg = e.fieldMessage ?? e.message
+  return e.reference ? `${msg} (Ref: ${e.reference})` : msg
+}
